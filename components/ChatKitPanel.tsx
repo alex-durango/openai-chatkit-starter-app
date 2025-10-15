@@ -10,6 +10,7 @@ import {
   WORKFLOW_ID,
   getThemeConfig,
 } from "@/lib/config";
+import { workflowLogger } from "@/lib/workflow-logger";
 import { ErrorOverlay } from "./ErrorOverlay";
 import type { ColorScheme } from "@/hooks/useColorScheme";
 
@@ -145,6 +146,33 @@ export function ChatKitPanel({
     }
   }, [isWorkflowConfigured, setErrorState]);
 
+  // Listen for user message submissions from ChatKit web component
+  useEffect(() => {
+    if (!isBrowser) return;
+
+    const handleChatKitMessage = (event: Event) => {
+      const customEvent = event as CustomEvent;
+      const detail = customEvent.detail;
+      
+      if (detail && typeof detail === 'object') {
+        const message = (detail as any).message;
+        if (message && typeof message === 'object') {
+          const content = (message as any).content;
+          if (typeof content === 'string') {
+            workflowLogger.userMessage(content);
+          }
+        }
+      }
+    };
+
+    // Listen for chatkit-specific events
+    window.addEventListener('chatkit-message-sent', handleChatKitMessage);
+    
+    return () => {
+      window.removeEventListener('chatkit-message-sent', handleChatKitMessage);
+    };
+  }, []);
+
   const handleResetChat = useCallback(() => {
     processedFacts.current.clear();
     if (isBrowser) {
@@ -241,6 +269,8 @@ export function ChatKitPanel({
           setErrorState({ session: null, integration: null });
         }
 
+        workflowLogger.sessionCreated({ workflowId: WORKFLOW_ID });
+
         return clientSecret;
       } catch (error) {
         console.error("Failed to create ChatKit session", error);
@@ -285,6 +315,9 @@ export function ChatKitPanel({
       name: string;
       params: Record<string, unknown>;
     }) => {
+      // Log all client tool calls
+      workflowLogger.toolCall(invocation.name, invocation.params);
+      
       if (invocation.name === "switch_theme") {
         const requested = invocation.params.theme;
         if (requested === "light" || requested === "dark") {
@@ -292,16 +325,22 @@ export function ChatKitPanel({
             console.debug("[ChatKitPanel] switch_theme", requested);
           }
           onThemeRequest(requested);
-          return { success: true };
+          const result = { success: true };
+          workflowLogger.toolResult(invocation.name, result);
+          return result;
         }
-        return { success: false };
+        const result = { success: false };
+        workflowLogger.toolResult(invocation.name, result);
+        return result;
       }
 
       if (invocation.name === "record_fact") {
         const id = String(invocation.params.fact_id ?? "");
         const text = String(invocation.params.fact_text ?? "");
         if (!id || processedFacts.current.has(id)) {
-          return { success: true };
+          const result = { success: true };
+          workflowLogger.toolResult(invocation.name, result);
+          return result;
         }
         processedFacts.current.add(id);
         void onWidgetAction({
@@ -309,24 +348,31 @@ export function ChatKitPanel({
           factId: id,
           factText: text.replace(/\s+/g, " ").trim(),
         });
-        return { success: true };
+        const result = { success: true };
+        workflowLogger.toolResult(invocation.name, result);
+        return result;
       }
 
-      return { success: false };
+      const result = { success: false };
+      workflowLogger.toolResult(invocation.name, result);
+      return result;
     },
     onResponseEnd: () => {
+      workflowLogger.responseEnd();
       onResponseEnd();
     },
     onResponseStart: () => {
+      workflowLogger.responseStart();
       setErrorState({ integration: null, retryable: false });
     },
     onThreadChange: () => {
+      workflowLogger.threadChange();
       processedFacts.current.clear();
     },
     onError: ({ error }: { error: unknown }) => {
       // Note that Chatkit UI handles errors for your users.
       // Thus, your app code doesn't need to display errors on UI.
-      console.error("ChatKit error", error);
+      workflowLogger.error("ChatKit error occurred", error);
     },
   });
 
